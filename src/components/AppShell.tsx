@@ -1,6 +1,7 @@
-import { BarChart3, Bug, Command, Download, Kanban, LogOut, Menu, PackageCheck, Search, Settings, Users, X } from "lucide-react";
+import { BarChart3, Bug, Command, Download, Kanban, KeyRound, LogOut, Menu, PackageCheck, Search, Settings, Users, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { Page, Report, User } from "../types";
+import type { Page, Report, Session, User } from "../types";
+import { ChangePasswordModal } from "./ChangePasswordModal";
 import { GlobalSearch } from "./GlobalSearch";
 import { NotificationCenter } from "./NotificationCenter";
 
@@ -19,14 +20,16 @@ interface AppShellProps {
   page: Page;
   onNavigate: (page: Page) => void;
   onLogout: () => void;
+  onPasswordChanged: (session: Session) => void;
   onOpenReport: (report: Report) => void;
   onOpenReportById: (id: string) => void;
   children: ReactNode;
 }
 
-export function AppShell({ token, user, page, onNavigate, onLogout, onOpenReport, onOpenReportById, children }: AppShellProps) {
+export function AppShell({ token, user, page, onNavigate, onLogout, onPasswordChanged, onOpenReport, onOpenReportById, children }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
   const visibleNavigation = navigation.filter((item) => !item.admin || user.role === "CEO");
   const navigate = (next: Page) => { onNavigate(next); setMobileOpen(false); };
   useEffect(() => { const onKey = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setSearchOpen(true); } if (event.key === "Escape") setSearchOpen(false); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, []);
@@ -41,6 +44,7 @@ export function AppShell({ token, user, page, onNavigate, onLogout, onOpenReport
             const Icon = item.icon;
             return <button key={item.id} className={page === item.id ? "nav-active" : ""} type="button" onClick={() => navigate(item.id)}><Icon size={18} /><span>{item.label}</span></button>;
           })}
+          <button type="button" onClick={() => { setMobileOpen(false); setPasswordOpen(true); }}><KeyRound size={18}/><span>Cambiar contraseña</span></button>
           <a className="launcher-nav-link" href="/launcher"><Download size={18} /><span>Descargar launcher</span></a>
         </nav>
         <div className="sidebar-user">
@@ -53,6 +57,7 @@ export function AppShell({ token, user, page, onNavigate, onLogout, onOpenReport
         <header className="topbar"><div className="topbar-path"><button className="mobile-menu" type="button" onClick={() => setMobileOpen(true)} aria-label="Abrir menú"><Menu size={20} /></button><div><span>Workspace / </span><strong>{navigation.find((item) => item.id === page)?.label}</strong></div></div><div className="topbar-actions"><button className="global-search-trigger" type="button" onClick={() => setSearchOpen(true)}><Search size={16}/><span>Buscar en el tracker</span><kbd><Command size={12}/> K</kbd></button><NotificationCenter token={token} user={user} onOpenReport={onOpenReportById}/></div></header>
         <div className="page-content">{children}</div>
       </main>
+      {passwordOpen && <ChangePasswordModal token={token} onClose={() => setPasswordOpen(false)} onChanged={next => { setPasswordOpen(false); onPasswordChanged(next); }} />}
       <GlobalSearch token={token} open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={onNavigate} onOpenReport={onOpenReport}/>
     </div>
   );
