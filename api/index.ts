@@ -246,6 +246,17 @@ function hResetPassword(actor: User, targetId: number) {
   return r({ temporaryPassword, expiresAt: new Date(target.temporaryPasswordExpiresAt).toISOString() });
 }
 
+function hChangePassword(user: User, body: Record<string, unknown>) {
+  const { currentPassword, newPassword } = body;
+  if (typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 128 || !newPassword.trim() || newPassword === currentPassword) {
+    return r({ error: "Elige una contraseña diferente de entre 12 y 128 caracteres." }, 400);
+  }
+  if (!verifyPassword(user, currentPassword)) return r({ error: "Contraseña actual incorrecta." }, 400);
+  setPassword(user, newPassword);
+  logPasswordAction("changed", user, user);
+  return r({ user: publicUser(user), token: createSessionToken(user) });
+}
+
 function hCompletePasswordReset(user: User, body: Record<string, unknown>) {
   if (!user.mustChangePassword) return r({ error: "No hay un restablecimiento pendiente." }, 409);
   if (temporaryExpired(user)) return r({ error: "La contraseña temporal venció. Solicita otra al CEO." }, 403);
@@ -609,10 +620,8 @@ function hUpdateUser(id: number, b: Record<string, unknown>, sessionUserId?: num
     user.color = ROLE_COLORS[role].color;
     user.bg = ROLE_COLORS[role].bg;
   }
-  if (newPassword && !currentPassword) return r({ error: "Ingresá tu contraseña actual para cambiarla." }, 400);
-  if (newPassword && (typeof newPassword !== "string" || newPassword.length < 6 || newPassword.length > 128)) return r({ error: "La nueva contraseña debe tener al menos 6 caracteres." }, 400);
+  if (newPassword !== undefined || currentPassword !== undefined) return r({ error: "Usa la opción Cambiar contraseña de tu propia cuenta." }, 400);
   if (avatar !== undefined && !isSafeAvatar(avatar)) return r({ error: "Avatar no válido." }, 400);
-  if (currentPassword) { if (!verifyPassword(user, currentPassword)) return r({ error: "Contraseña actual incorrecta." }, 400); if (newPassword) setPassword(user, newPassword); }
   if (name) user.name = name;
   if (avatar !== undefined) user.avatar = avatar;
   if (discordWebhook !== undefined) user.discordWebhook = discordWebhook;
@@ -943,6 +952,10 @@ async function routeRequest(req: Request): Promise<Response> {
     if (path[0] === "auth" && path[1] === "complete-password-reset" && path.length === 2 && method === "POST") {
       if (!user) return unauthorized();
       return hCompletePasswordReset(user, body);
+    }
+    if (path[0] === "auth" && path[1] === "change-password" && path.length === 2 && method === "POST") {
+      if (!user) return unauthorized();
+      return hChangePassword(user, body);
     }
     if (path[0] === "users" && path.length === 2 && path[1] === "password-audit" && method === "GET") {
       if (!user || !hasRole(user, "CEO")) return user ? forbidden() : unauthorized();

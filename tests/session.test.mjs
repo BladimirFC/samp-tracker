@@ -88,6 +88,31 @@ test("sessions survive persistent state reloads and fail safely", async () => {
     assert.equal(audit[1].actorId, 2);
     assert.equal(audit[1].targetId, 1);
     assert.ok(!JSON.stringify(audit).includes(temporaryPassword));
+    const changeRoute = "auth/change-password";
+    const oldPassword = "different-new-password";
+    const newPassword = "personal-new-password";
+    assert.equal((await api.POST(req(changeRoute, null, "POST", { currentPassword: oldPassword, newPassword }))).status, 401);
+    assert.equal((await api.POST(req(changeRoute, finalSession.token, "POST", { currentPassword: "wrong", newPassword }))).status, 400);
+    assert.equal((await api.POST(req(changeRoute, finalSession.token, "POST", { currentPassword: oldPassword, newPassword: oldPassword }))).status, 400);
+    assert.equal((await api.POST(req(changeRoute, finalSession.token, "POST", { currentPassword: oldPassword, newPassword: "short" }))).status, 400);
+    assert.equal((await api.PUT(req("users/1", ceoToken, "PUT", { currentPassword: oldPassword, newPassword }))).status, 400);
+    failWrites = true;
+    assert.equal((await api.POST(req(changeRoute, finalSession.token, "POST", { currentPassword: oldPassword, newPassword }))).status, 503);
+    failWrites = false;
+    assert.equal((await api.GET(req("auth/session", finalSession.token))).status, 200);
+    const changed = await api.POST(req(changeRoute, finalSession.token, "POST", { currentPassword: oldPassword, newPassword, userId: 2 }));
+    assert.equal(changed.status, 200);
+    const changedSession = await changed.json();
+    assert.equal(changedSession.user.id, 1);
+    assert.notEqual(stored.users[0].password, newPassword);
+    assert.equal((await api.GET(req("auth/session", finalSession.token))).status, 401);
+    assert.equal((await api.GET(req("auth/session", changedSession.token))).status, 200);
+    assert.equal((await api.GET(req("auth/session", ceoToken))).status, 200);
+    assert.equal((await api.POST(req("login", null, "POST", { username: "test", password: oldPassword }))).status, 401);
+    assert.equal((await api.POST(req("login", null, "POST", { username: "test", password: newPassword }))).status, 200);
+    assert.equal(stored.passwordAudit.at(-1).actorId, 1);
+    assert.equal(stored.passwordAudit.at(-1).targetId, 1);
+    assert.ok(!JSON.stringify(stored.passwordAudit).includes(newPassword));
   } finally {
     globalThis.fetch = originalFetch;
   }

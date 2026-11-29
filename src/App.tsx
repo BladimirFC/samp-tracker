@@ -39,6 +39,7 @@ export default function App() {
   const [sessionNotice, setSessionNotice] = useState("");
   const [verificationError, setVerificationError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [passwordChanged, setPasswordChanged] = useState(false);
   const token = session?.token;
   const isLauncher = window.location.pathname.replace(/\/$/, "") === "/launcher";
 
@@ -91,5 +92,5 @@ export default function App() {
     return <SettingsPage token={activeSession.token} />;
   })();
 
-  return <AppShell token={activeSession.token} user={activeSession.user} page={page} onNavigate={(next) => { setOpenReport(null); setReportFilters({}); navigate(next); }} onOpenReport={showReport} onOpenReportById={(id) => void showReportById(id)} onLogout={() => setSession(null)}>{content}</AppShell>;
+  return <AppShell token={activeSession.token} user={activeSession.user} page={page} onNavigate={(next) => { setOpenReport(null); setReportFilters({}); navigate(next); }} onOpenReport={showReport} onOpenReportById={(id) => void showReportById(id)} onLogout={() => { setPasswordChanged(false); setSession(null); }} onPasswordChanged={next => { setSession(next); setPasswordChanged(true); }}>{passwordChanged && <div className="panel settings-card" role="status"><span className="success-message">Contraseña actualizada correctamente. Tus otras sesiones se han cerrado.</span> <button className="text-button" type="button" onClick={() => setPasswordChanged(false)}>Cerrar</button></div>}{content}</AppShell>;
 }
