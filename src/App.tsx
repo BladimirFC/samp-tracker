@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AppShell } from "./components/AppShell";
 import { api, loadSession, saveSession, SESSION_EXPIRED_EVENT } from "./lib/api";
 import { AuthPage } from "./pages/AuthPage";
+import { PasswordResetPage } from "./pages/PasswordResetPage";
 import { LauncherPage } from "./pages/LauncherPage";
 import { DashboardPage, PageError, PageLoading } from "./pages/DashboardPage";
 import { KanbanPage } from "./pages/KanbanPage";
@@ -74,6 +75,7 @@ export default function App() {
   if (verifiedToken !== token) return verificationError
     ? <PageError message={verificationError} retry={() => { setVerificationError(""); setRetry(n => n + 1); }} />
     : <PageLoading />;
+  if (session.user.mustChangePassword) return <PasswordResetPage session={session} onAuthenticated={setSession} onLogout={() => setSession(null)} />;
   const activeSession = session;
 
   function navigate(next: Page) { setPage(next); if (window.location.pathname !== paths[next]) window.history.pushState({}, "", paths[next]); }

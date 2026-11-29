@@ -6,6 +6,7 @@ export interface User {
   name: string;
   username: string;
   role: Role;
+  mustChangePassword?: boolean;
   color: string;
   bg: string;
   avatar?: string;

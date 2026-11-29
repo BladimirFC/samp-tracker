@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual, randomBytes, scryptSync } from "node:crypto";
 import { webcrypto } from "node:crypto";
 
 // Prefer the restored Vercel integration. Never mix credentials from different stores.
@@ -22,7 +22,7 @@ function hexToBytes(hex: string): Uint8Array {
 
 // ─── INTERFACES ────────────────────────────────────────────────────
 
-interface User { id: number; name: string; username: string; password: string; role: string; color: string; bg: string; avatar: string; discordWebhook: string; discordId?: string; discordAvatar?: string; createdAt: string; }
+interface User { id: number; name: string; username: string; password: string; passwordScheme?: "scrypt"; mustChangePassword?: boolean; temporaryPasswordExpiresAt?: number; role: string; color: string; bg: string; avatar: string; discordWebhook: string; discordId?: string; discordAvatar?: string; createdAt: string; }
 interface Comment { id: number; text: string; author: string; createdAt: string; }
 interface Attachment { id: number; url: string; name: string; added_by: string; created_at: string; }
 interface HistoryEntry { user: string; action: string; from: string; to: string; date: string; }
@@ -31,7 +31,10 @@ interface Patch { id: string; version: string; date: string; notes: string; bugI
 interface Tag { id: number; name: string; color: string; }
 interface NotificationItem { id: number; type: string; message: string; report_id: string; username: string; read: number; created_at: string; }
 
+interface PasswordAudit { id: string; action: "reset" | "changed"; actorId: number; actorUsername: string; targetId: number; targetUsername: string; date: string; }
+
 interface AppState {
+  passwordAudit?: PasswordAudit[];
   nextUserId: number; nextCommentId: number; nextAttachmentId: number; nextTagId: number; nextNotifId: number;
   reportCounter: number; patchCounter: number;
   users: User[];
@@ -202,8 +205,60 @@ function unauthorized() { return r({ error: "Sesión requerida." }, 401); }
 function forbidden() { return r({ error: "No tenés permisos para realizar esta acción." }, 403); }
 
 function publicUser(user: User) {
-  const { password: _, discordWebhook: __, ...safe } = user;
+  const { password: _, discordWebhook: __, passwordScheme: ___, temporaryPasswordExpiresAt: ____, ...safe } = user;
   return safe;
+}
+
+function setPassword(user: User, password: string) {
+  const salt = randomBytes(16);
+  const digest = scryptSync(password, salt, 64);
+  user.password = salt.toString("hex") + ":" + digest.toString("hex");
+  user.passwordScheme = "scrypt";
+}
+
+function verifyPassword(user: User, password: unknown): boolean {
+  if (typeof password !== "string" || password.length > 1024) return false;
+  if (user.passwordScheme !== "scrypt") return user.password === password;
+  try {
+    const [salt, digest] = user.password.split(":");
+    if (!/^[a-f0-9]{32}$/.test(salt) || !/^[a-f0-9]{128}$/.test(digest)) return false;
+    return timingSafeEqual(scryptSync(password, Buffer.from(salt, "hex"), 64), Buffer.from(digest, "hex"));
+  } catch { return false; }
+}
+
+function temporaryExpired(user: User) {
+  return !!user.mustChangePassword && (!user.temporaryPasswordExpiresAt || Date.now() >= user.temporaryPasswordExpiresAt);
+}
+
+function logPasswordAction(action: PasswordAudit["action"], actor: User, target: User) {
+  (state.passwordAudit ??= []).push({ id: randomBytes(16).toString("hex"), action, actorId: actor.id, actorUsername: actor.username, targetId: target.id, targetUsername: target.username, date: new Date().toISOString() });
+}
+
+function hResetPassword(actor: User, targetId: number) {
+  if (actor.role !== "CEO" || actor.id === targetId) return forbidden();
+  const target = getUsers().find(item => item.id === targetId);
+  if (!target) return nf();
+  const temporaryPassword = randomBytes(24).toString("base64url");
+  setPassword(target, temporaryPassword);
+  target.mustChangePassword = true;
+  target.temporaryPasswordExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
+  logPasswordAction("reset", actor, target);
+  return r({ temporaryPassword, expiresAt: new Date(target.temporaryPasswordExpiresAt).toISOString() });
+}
+
+function hCompletePasswordReset(user: User, body: Record<string, unknown>) {
+  if (!user.mustChangePassword) return r({ error: "No hay un restablecimiento pendiente." }, 409);
+  if (temporaryExpired(user)) return r({ error: "La contraseña temporal venció. Solicita otra al CEO." }, 403);
+  const { currentPassword, newPassword } = body;
+  if (typeof newPassword !== "string" || newPassword.length < 12 || newPassword.length > 128 || !newPassword.trim() || newPassword === currentPassword) {
+    return r({ error: "Elige una contraseña diferente de entre 12 y 128 caracteres." }, 400);
+  }
+  if (!verifyPassword(user, currentPassword)) return r({ error: "Contraseña temporal incorrecta." }, 400);
+  setPassword(user, newPassword);
+  delete user.mustChangePassword;
+  delete user.temporaryPasswordExpiresAt;
+  logPasswordAction("changed", user, user);
+  return r({ user: publicUser(user), token: createSessionToken(user) });
 }
 
 function sessionKey(user: User) {
@@ -359,12 +414,13 @@ function addNotif(type: string, msg: string, reportId: string, username: string)
 function hRegister(b: Record<string, unknown>) {
   const users = getUsers();
   const { name, username, password, role } = b as { name: string; username: string; password: string; role: string };
-  if (typeof name !== "string" || typeof username !== "string" || typeof password !== "string" || !name.trim() || !username.trim() || password.length < 6) {
+  if (typeof name !== "string" || typeof username !== "string" || typeof password !== "string" || !name.trim() || !username.trim() || password.length < 6 || password.length > 128) {
     return r({ error: "Todos los campos son requeridos." }, 400);
   }
   if (users.find(u => u.username.toLowerCase() === username.toLowerCase())) return r({ error: "Ese usuario ya existe." }, 409);
   const rc = ROLE_COLORS.Tester;
   const user: User = { id: state.nextUserId++, name: name.trim(), username: username.trim(), password, role: "Tester", color: rc.color, bg: rc.bg, avatar: "", discordWebhook: "", createdAt: new Date().toISOString() };
+  setPassword(user, password);
   users.push(user);
   return r(publicUser(user), 201);
 }
@@ -375,8 +431,9 @@ function hLogin(b: Record<string, unknown>) {
   if (typeof username !== "string" || typeof password !== "string" || !username.trim() || !password) {
     return r({ error: "Usuario y contraseña son requeridos." }, 400);
   }
-  const user = users.find(u => u.username.toLowerCase() === username.trim().toLowerCase() && u.password === password);
+  const user = users.find(u => u.username.toLowerCase() === username.trim().toLowerCase() && verifyPassword(u, password));
   if (!user) return r({ error: "Usuario o contraseña incorrectos." }, 401);
+  if (temporaryExpired(user)) return r({ error: "La contraseña temporal venció. Solicita otra al CEO." }, 403);
   return r({ user: publicUser(user), token: createSessionToken(user) });
 }
 
@@ -553,9 +610,9 @@ function hUpdateUser(id: number, b: Record<string, unknown>, sessionUserId?: num
     user.bg = ROLE_COLORS[role].bg;
   }
   if (newPassword && !currentPassword) return r({ error: "Ingresá tu contraseña actual para cambiarla." }, 400);
-  if (newPassword && newPassword.length < 6) return r({ error: "La nueva contraseña debe tener al menos 6 caracteres." }, 400);
+  if (newPassword && (typeof newPassword !== "string" || newPassword.length < 6 || newPassword.length > 128)) return r({ error: "La nueva contraseña debe tener al menos 6 caracteres." }, 400);
   if (avatar !== undefined && !isSafeAvatar(avatar)) return r({ error: "Avatar no válido." }, 400);
-  if (currentPassword) { if (currentPassword !== user.password) return r({ error: "Contraseña actual incorrecta." }, 400); if (newPassword) user.password = newPassword; }
+  if (currentPassword) { if (!verifyPassword(user, currentPassword)) return r({ error: "Contraseña actual incorrecta." }, 400); if (newPassword) setPassword(user, newPassword); }
   if (name) user.name = name;
   if (avatar !== undefined) user.avatar = avatar;
   if (discordWebhook !== undefined) user.discordWebhook = discordWebhook;
@@ -873,12 +930,29 @@ async function routeRequest(req: Request): Promise<Response> {
     // Discord OAuth
     if (path[0] === "auth" && path[1] === "discord" && path.length === 2 && method === "GET") return hDiscordAuth(req);
     if (path[0] === "auth" && path[1] === "discord" && path[2] === "callback" && path.length === 3 && method === "GET") return hDiscordCallback(req);
+    if (user?.mustChangePassword && !(path[0] === "auth" && path[1] === "complete-password-reset" && path.length === 2 && method === "POST")) {
+      return r({ error: "Debes cambiar tu contraseña temporal antes de continuar." }, 403);
+    }
     if (path[0] === "auth" && path[1] === "discord" && path[2] === "link" && path.length === 3 && method === "GET") return hLinkDiscord(req);
     if (path[0] === "auth" && path[1] === "discord" && path[2] === "unlink" && path.length === 3 && method === "POST") {
       if (!user) return unauthorized();
       user.discordId = undefined;
       user.discordAvatar = undefined;
       return r(publicUser(user));
+    }
+    if (path[0] === "auth" && path[1] === "complete-password-reset" && path.length === 2 && method === "POST") {
+      if (!user) return unauthorized();
+      return hCompletePasswordReset(user, body);
+    }
+    if (path[0] === "users" && path.length === 2 && path[1] === "password-audit" && method === "GET") {
+      if (!user || !hasRole(user, "CEO")) return user ? forbidden() : unauthorized();
+      return r((state.passwordAudit || []).slice().reverse());
+    }
+    if (path[0] === "users" && path.length === 3 && path[2] === "reset-password" && method === "POST") {
+      if (!user || !hasRole(user, "CEO")) return user ? forbidden() : unauthorized();
+      const id = Number(path[1]);
+      if (!Number.isSafeInteger(id) || id < 1) return nf();
+      return hResetPassword(user, id);
     }
     // Users
     if (path[0] === "users" && path.length === 1 && method === "GET") {
